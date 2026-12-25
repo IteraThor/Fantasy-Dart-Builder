@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Fantasy dart builder</title>
+    <meta
+      name="description"
+      content="Build your own giant 3D-printed decoration dart: mix tips, barrels, shafts and flights, choose colours and size, and get the codes of the parts to print."
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:title" content="Fantasy dart builder" />
+    <meta
+      property="og:description"
+      content="Build your own giant 3D-printed decoration dart: mix tips, barrels, shafts and flights, choose colours and size, and get the codes of the parts to print."
+    />
+    <meta property="og:url" content="https://iterathor.github.io/Fantasy-Dart-Builder/" />
+    <meta property="og:image" content="https://iterathor.github.io/Fantasy-Dart-Builder/pictures/preview.png" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="pictures/icon.svg" type="image/svg+xml" />
+    <link rel="preload" href="fonts/barlow-condensed-latin-700.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="css/style.css" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+  </head>
+  <body>
+    <main>
+      <div class="stage" id="stage">
+        <div class="board"></div>
+        <canvas
+          id="view"
+          aria-label="The dart you are building. Drag to turn it, pinch to zoom, tap a part to change it, tap twice for a close-up."
+          role="img"
+        ></canvas>
+        <header>
+          <h1 id="head">Fantasy dart builder</h1>
+          <p><b id="len"></b> <span id="ratio"></span></p>
+        </header>
+        <p id="wait">Loading the parts</p>
+        <div class="zoom" role="group" aria-label="Zoom">
+          <button id="more" aria-label="Zoom in">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" /></svg></button
+          ><button id="mag" aria-label="Back to full size">1&times;</button
+          ><button id="less" aria-label="Zoom out">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16" /></svg>
+          </button>
+        </div>
+        <div class="acts">
+          <button id="close" aria-pressed="false">Close-up</button><button id="undo" disabled>Undo</button
+          ><button id="apart" aria-pressed="false">Take apart</button><button id="mix">Shuffle</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="slots" id="slots" role="tablist" aria-label="Part of the dart"></div>
+        <div class="kinds" id="kinds" role="group" aria-label="Kind of design"></div>
+        <div class="row" id="parts" aria-label="Designs for this part"></div>
+        <div class="layers" id="layers" hidden>
+          <button aria-pressed="true">Main colour</button><button aria-pressed="false">Detail colour</button>
+        </div>
+        <p class="note" id="hint" hidden></p>
+        <div class="tints" id="tints" aria-label="Filament colour"></div>
+        <button class="link" id="all">Use this colour on every part</button>
+        <section class="size">
+          <h2>Size</h2>
+          <output id="pct" for="scale"></output>
+          <input id="scale" type="range" min="80" max="120" step="5" value="100" aria-label="Print size in percent" />
+          <div class="ticks"><span>4:1</span><span>5:1</span><span>6:1</span></div>
+        </section>
+        <section>
+          <h2>Add-ons</h2>
+          <div class="sets"><button id="ring" aria-pressed="false">Ring between the barrel halves</button></div>
+          <div class="tints" id="rings" aria-label="Ring colour"></div>
+          <div class="sets" id="hold" role="group" aria-label="Holder">
+            <button data-h="" aria-pressed="true">No holder</button><button data-h="stand">Table stand</button
+            ><button data-h="wall">Wall mount</button>
+          </div>
+          <p class="note">
+            A holder is two printed pieces. It goes on the print list, where you can look at it in 3D. Tie a ribbon or
+            rubber band across each V so the dart cannot roll out.
+          </p>
+        </section>
+        <section>
+          <h2>Start from a complete dart</h2>
+          <p class="note" id="count"></p>
+          <div id="sets"></div>
+        </section>
+        <section>
+          <h2>Print these parts</h2>
+          <p class="note" id="how"></p>
+          <ul class="picks" id="picks" aria-label="Part codes"></ul>
+          <ul class="list" id="list"></ul>
+          <div class="sum" id="sum"></div>
+          <div class="pair">
+            <button class="main" id="copy">Copy the codes and print list</button
+            ><button class="link" id="share">Copy a link to this dart</button>
+          </div>
+          <form class="code" id="open">
+            <input
+              id="codebox"
+              aria-label="Link to a dart, or part codes"
+              placeholder="Link, or S101 S201 S301 S401 S501"
+              autocomplete="off"
+              spellcheck="false"
+            /><button>Open</button>
+          </form>
+          <p class="note" id="said" role="status"></p>
+          <p class="note">
+            Weights are estimates for PLA. Stand every part on its wide end, nose up, without supports, and give the
+            tips a brim. Only the two flight pieces lie flat. Set the same size for all parts, or the threads will not
+            fit.
+          </p>
+          <p class="note">
+            Flight: push piece 1 into the shaft until it clicks. Then slide piece 2 over it from behind until that
+            clicks too.
+          </p>
+          <p class="note">
+            On engraved barrels the second colour is a band, so two filament changes at the heights in the list are
+            enough. Other details on tips, barrels and shafts need a multicolour printer, several filament changes or
+            paint. For a one-colour print, choose the same colour twice.
+          </p>
+        </section>
+        <section>
+          <h2>My darts</h2>
+          <p class="note" id="none">Save a dart to find it here again in this browser.</p>
+          <div class="mine" id="mine"></div>
+          <button class="link" id="save">Save this dart</button>
+        </section>
+      </div>
+    </main>
+    <script src="lib/three.min.js"></script>
+    <script src="settings.js"></script>
+    <script src="js/app.js"></script>
+  </body>
+</html>

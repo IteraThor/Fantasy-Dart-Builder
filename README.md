@@ -1,6 +1,6 @@
 # Fantasy Dart Builder
 
-Build your own giant 3D-printed decoration dart. Mix tips, barrel halves, shafts and flights, choose colours and size, and get the codes of the parts to print.
+Build your own giant 3D-printed decoration dart. Mix tips, barrel halves, shafts and flights, choose colours and size, and download it as a Bambu Studio project.
 
 **[Try it here](https://iterathor.github.io/Fantasy-Dart-Builder/)**
 
@@ -10,8 +10,8 @@ Build your own giant 3D-printed decoration dart. Mix tips, barrel halves, shafts
 
 1. Pick a tip, nose half, tail half, shaft and flight. All designs fit together.
 2. Choose colours and a size: 80% is 4:1, 100% is 5:1 and 120% is 6:1.
-3. Note the part codes. On MakerWorld, every print plate has its code as the name.
-4. Print all parts at the same size.
+3. Tap **Download for Bambu Studio**. The 3MF holds all parts in the right size, with your colours and named plates.
+4. Check the plates in Bambu Studio and print, without supports.
 
 Everything runs in your browser. Nothing is uploaded, and your saved darts stay on your device.
 
@@ -44,7 +44,8 @@ Then open http://localhost:8000. Opening `index.html` directly does not work, be
 - `index.html`, `css/`, `js/app.js`: the page
 - `settings.js`: links to MakerWorld
 - `parts.json`: every part with its code, size and colours
-- `models/`: models for viewing, not for printing
+- `models/print/`, `models/whole/`: full models for the print file and for zooming in, and light ones for the first view
+- `js/export.js`, `bambu-p1s.json`: the 3MF export and its print settings
 - `pictures/`, `fonts/`, `lib/`: pictures, fonts and the 3D library
 
 ## Included work by others

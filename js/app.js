@@ -186,7 +186,7 @@
   const mesh = (id) =>
     (MESH[id] =
       MESH[id] ||
-      fetch('models/' + (id.slice(0, 2) === 'h/' ? 'close-up/' + id.slice(2) : 'whole/' + id) + '.json')
+      fetch('models/' + (id.slice(0, 2) === 'h/' ? 'print/' + id.slice(2) : 'whole/' + id) + '.json')
         .then((r) => {
           if (!r.ok) throw Error(r.status);
           return r.json();
@@ -400,6 +400,7 @@
       pan.y += (base + q.y * hh) * d;
     }
     place();
+    if (!look && f > 1) sharp();
   };
   const fit = () => {
     if (!S) return;
@@ -612,20 +613,33 @@
     zoom = goal = 1;
     pan.x = pan.y = 0;
   };
-  const sharp = () => {
-    const q = look && (node[look.k] ? part(look.k) : extra(look.k));
-    if (!q || !q.hd) return;
-    const now = look.k;
-    mesh('h/' + q.id)
+  /* The dart appears with light models. The full ones follow in the background, at once when somebody zooms. */
+  let later = 0;
+  const better = (p, group) => {
+    if (!p.hd) return;
+    mesh('h/' + p.id)
       .then((g) => {
-        if (!look || look.k !== now || (node[now] ? part(now) : extra(now)) !== q) return;
-        const m = at().children[0];
-        if (m && m.isMesh && m.geometry !== g) {
-          m.geometry = g;
-          go();
-        }
+        const m = group.children[0];
+        const now = node[p.slot] ? part(p.slot) : extra(p.slot);
+        if (now !== p || !m || !m.isMesh || m.geometry === g) return;
+        m.geometry = g;
+        go();
       })
       .catch(() => {});
+  };
+  const sharp = () => {
+    clearTimeout(later);
+    if (look) {
+      if (node[look.k] ? look.k !== 'flight' : true) better(node[look.k] ? part(look.k) : extra(look.k), at());
+      return;
+    }
+    const all = () => {
+      if (look) return;
+      for (const k of ['tip', 'nose', 'tail', 'shaft']) better(part(k), node[k]);
+      if (S.ring) better(extra('ring'), ringAt);
+    };
+    if (zoom > 1.15) all();
+    else if (!(navigator.connection && navigator.connection.saveData)) later = setTimeout(all, 1200);
   };
   const enter = (v) => {
     if (v && node[v.k] && slot !== v.k) {
@@ -840,7 +854,7 @@
     $('how').textContent =
       (u.some(shop)
         ? `Tap a code to open it on MakerWorld and choose the plate with the same name. Print all ${u.length} at ${S.scale}%.`
-        : `These ${u.length} codes are your parts. They will be on MakerWorld soon, where every print plate has its code as the name. Print them all at ${S.scale}%.`) +
+        : `These ${u.length} codes are your parts. Download them all as one file below, at ${S.scale}%.`) +
       ' The first digit is the place in the dart, so 1 is a tip and 5 is a flight. A flight has two plates, A and B.';
     $('rings').innerHTML = S.ring
       ? TINTS.map(
@@ -1023,6 +1037,45 @@
         s[k] = [r(of(k)).id, c[n], c[(n + 1) % 3]];
       });
     });
+  let busy = false;
+  $('file').onclick = async (e) => {
+    if (busy) return;
+    const b = e.currentTarget,
+      was = b.textContent;
+    busy = true;
+    b.textContent = 'Preparing the file';
+    say('');
+    try {
+      const items = rows().flatMap((r) =>
+        Array.from({ length: r.c }, () => ({
+          name: r.n,
+          code: noAB(r),
+          file: `models/${r.k !== 'flight' && r.p.hd ? 'print' : 'whole'}/${r.k === 'flight' ? plates()[r.j] : r.p.id}.json`,
+          colour: r.t[1],
+          detail: r.u && r.u !== r.t ? r.u[1] : null,
+          swap: r.p.swap || null,
+          panes: !!r.p.panes,
+          small: ['tip', 'nose', 'tail', 'shaft', 'ring'].includes(r.k),
+          brim: r.k === 'tip',
+          turn: r.k === 'flight' /* keeps the wide rear away from the corner a P1S cannot print in */,
+        })),
+      );
+      const name = `${title(S)} dart ${S.scale} percent`.replace(/[^A-Za-z0-9 ._-]+/g, ' ').replace(/ +/g, ' ');
+      const blob = await window.bambuFile(title(S) + ' dart', items, S.scale / 100);
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = name + '.3mf';
+      document.body.append(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      say('File ready. Open it in Bambu Studio.');
+    } catch (x) {
+      say('The file could not be made. Check your connection and try again.');
+    }
+    busy = false;
+    b.textContent = was;
+  };
   $('copy').onclick = () =>
     copy(
       [

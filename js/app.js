@@ -56,7 +56,9 @@
       ['minimal', 'Minimal'],
     ],
     kindOf = (p) => p.kind || 'plain';
-  let kind = 'plain';
+  let kind = 'plain',
+    rack = 'plain',
+    tab = 'shape';
   const whole = (d) => {
     const s = { scale: S ? S.scale : 100, ring: S ? S.ring : null, hold: S ? S.hold : '' };
     for (const [k] of SLOTS) {
@@ -168,10 +170,51 @@
     scene.add(l);
     sun.push(l);
   }
+  /* The wall behind the dart: keep it while the dart stands off from it, else take the paint that differs most. */
+  const WALLS = [
+    ['#a9cdea', '#1d1426'],
+    ['#f2b544', '#1d1426'],
+    ['#ee9f90', '#1d1426'],
+    ['#c4d996', '#1d1426'],
+    ['#0d5c47', '#fbf8ff'],
+    ['#54285c', '#fbf8ff'],
+  ];
+  const lab = (h) => {
+    const [r, g, b] = [1, 3, 5].map((i) => (parseInt(h.slice(i, i + 2), 16) / 255) ** 2.2),
+      l = Math.cbrt(0.4122 * r + 0.5363 * g + 0.0515 * b),
+      m = Math.cbrt(0.2119 * r + 0.6807 * g + 0.1074 * b),
+      s = Math.cbrt(0.0883 * r + 0.2817 * g + 0.63 * b);
+    return [0.21 * l + 0.794 * m - 0.004 * s, 1.978 * l - 2.429 * m + 0.451 * s, 0.026 * l + 0.783 * m - 0.809 * s];
+  };
+  let wall = null,
+    seed = 0,
+    fresh = true;
+  const paintWall = (used) => {
+    const L = used.map(lab),
+      far = (w) => {
+        const a = lab(w[0]);
+        /* a dark part on a dark wall is lost much sooner than a light one on a light wall */
+        return Math.min(
+          ...L.map(
+            (b) => Math.hypot(1.7 * (a[0] - b[0]), a[1] - b[1], a[2] - b[2]) * (a[0] < 0.5 && b[0] < 0.42 ? 0.4 : 1),
+          ),
+        );
+      };
+    if (wall && far(wall) > 0.18 && !fresh) return;
+    fresh = false;
+    const top = Math.max(...WALLS.map(far)),
+      good = WALLS.filter((w) => far(w) > Math.min(0.26, top * 0.92)),
+      best = good[seed % good.length];
+    if (best === wall) return;
+    wall = best;
+    const st = document.documentElement.style;
+    st.setProperty('--wall', wall[0]);
+    st.setProperty('--on', wall[1]);
+  };
   const light = () => {
     const c = !!look;
     sky.intensity = c ? 0.46 : 0.52;
-    sky.groundColor.setHex(c ? 0x9aa39d : 0x2c443d);
+    sky.groundColor.set(wall ? wall[0] : '#888888');
     sun[0].intensity = c ? 0.7 : 0.78;
     sun[1].intensity = c ? 0.3 : 0.24;
     sun[2].intensity = c ? 0.06 : 0.55;
@@ -258,6 +301,8 @@
     wide = 200,
     gap = 0,
     want = 0,
+    lay = 0,
+    laid = 0,
     spin = 0.6,
     lean = 0,
     glow = 0,
@@ -402,12 +447,14 @@
     place();
     if (!look && f > 1) sharp();
   };
+  let seenW = 0,
+    seenH = 0;
   const fit = () => {
     if (!S) return;
     const w = cv.clientWidth,
       h = cv.clientHeight;
     if (!w || !S) return;
-    R.setSize(w, h, false);
+    if (w !== seenW || h !== seenH) R.setSize((seenW = w), (seenH = h), false);
     cam.aspect = w / h;
     if (look) {
       only();
@@ -423,21 +470,55 @@
       base = cam.position.z * t * 0.035;
       return place();
     }
+    /* upright while building, lying down on the print tab where the stage is wide */
+    laid = tab === 'print' && w / h > 1.15 ? 1 : 0;
+    if (still) lay = laid;
     const m = measure(),
-      L = m.len + want * 5.6 + 20,
-      flat = w / h > 1.2,
-      a = flat ? 1.12 : 0.16;
+      L = m.len + want * 5.6 + 10,
+      a = lay * 1.5;
     tilt.rotation.z = -a;
     const s = Math.sin(a),
       c = Math.cos(a),
       H = L * c + m.wide * s,
       W = L * s + m.wide * c,
-      room = flat ? 0.86 : 0.8,
+      big = innerWidth >= 900,
+      top = big ? 104 : 74,
+      low = big ? 92 : lay > 0.5 ? 52 : 30,
       t = Math.tan((cam.fov * Math.PI) / 360);
-    cam.position.z = Math.max(H / (2 * t * room), W / (2 * t * cam.aspect * 0.88));
-    base = flat ? 0 : cam.position.z * t * 0.13;
+    cam.position.z = Math.max(H / (2 * t * (1 - (top + low) / h)), W / (2 * t * cam.aspect * 0.88));
+    base = (cam.position.z * t * (top - low)) / h;
     ext = { w: W, h: H };
     place();
+  };
+  /* the names beside the dart and the two arrows follow the parts */
+  const spot3 = new THREE.Vector3(),
+    MARK = {};
+  const label = () => {
+    if (look || zoom > 1.01 || tab === 'print' || tab === 'darts' || !MARK.tip) return;
+    const w = cv.clientWidth,
+      h = cv.clientHeight,
+      px = h / (2 * cam.position.z * Math.tan((cam.fov * Math.PI) / 360)),
+      half = (measure().wide / 2) * px,
+      from = Math.max(26, w / 2 - half - 130);
+    /* never closer than a finger, never over the buttons at the bottom */
+    const under = h - (innerWidth >= 900 ? 100 : 64),
+      step = Math.min(42, (under - 84) / 4);
+    let y = -99;
+    for (const [n, k] of ['tip', 'nose', 'tail', 'shaft', 'flight'].entries()) {
+      const p = part(k),
+        mid = k === 'flight' ? p.low + p.size[1] * 0.45 : k === 'tip' ? p.tall * 0.5 : p.shoulder / 2;
+      spot3.set(0, 0, node[k].position.z + mid);
+      dart.updateWorldMatrix(true, false);
+      spot3.applyMatrix4(dart.matrixWorld).project(cam);
+      y = Math.min(under - (4 - n) * step, Math.max(y + step, ((1 - spot3.y) / 2) * h));
+      const side = k === 'flight' ? half : 24 * px,
+        b = MARK[k];
+      b.style.transform = `translate(${from}px,${y.toFixed(1)}px)`;
+      b.style.width = Math.max(64, w / 2 - side - 8 - from).toFixed(0) + 'px';
+      if (k === slot)
+        $('flip').style.transform =
+          `translate(${Math.min(w - 118, w / 2 + half + 18).toFixed(0)}px,${Math.min(y, h - 76).toFixed(1)}px)`;
+    }
   };
   const draw = () => {
     only();
@@ -464,6 +545,7 @@
     dart.rotation.order = 'XYZ';
     for (const [k] of SLOTS) node[k].rotation.z = spin;
     R.render(scene, cam);
+    label();
   };
   const tick = () => {
     run = 0;
@@ -471,6 +553,10 @@
     const d = want - gap;
     gap = Math.abs(d) < 0.3 || still ? want : gap + d * 0.14;
     glow *= 0.94;
+    if (lay !== laid) {
+      lay = still || Math.abs(laid - lay) < 0.004 ? laid : lay + (laid - lay) * 0.16;
+      if (!look) fit();
+    }
     const calm = look || zoom > 1.01;
     if (!hold && !still && on && !calm) spin += 0.005;
     if (goal !== zoom) {
@@ -478,7 +564,8 @@
       place();
     }
     draw();
-    if ((!still && on && !calm) || gap !== want || goal !== zoom || glow > 0.02) run = requestAnimationFrame(tick);
+    if ((!still && on && !calm) || gap !== want || goal !== zoom || lay !== laid || glow > 0.02)
+      run = requestAnimationFrame(tick);
   };
   const go = () => {
     if (!run) run = requestAnimationFrame(tick);
@@ -537,7 +624,7 @@
       spin += dx * 0.011 * v;
       lean = Math.max(-1.57, Math.min(1.57, lean + dy * 0.009 * v));
     } else {
-      const flat = cam.aspect > 1.2;
+      const flat = lay > 0.5;
       spin += (flat ? dy : dx) * 0.011 * v;
       lean = Math.max(-0.9, Math.min(0.9, lean + (flat ? dx : dy) * 0.006 * v));
     }
@@ -580,7 +667,10 @@
             let o = h.object;
             while (!o.userData.slot) o = o.parent;
             if (twice) enter({ k: o.userData.slot });
-            else pick(o.userData.slot);
+            else if (tab !== 'print') {
+              if (tab === 'darts') go2('shape');
+              pick(o.userData.slot);
+            }
           }
         }
       }
@@ -672,7 +762,6 @@
     fit();
     go();
     sharp();
-    if (v && scrollY > 0) scrollTo({ top: 0, behavior: still ? 'auto' : 'smooth' });
   };
   const size = new ResizeObserver(() => {
     fit();
@@ -701,7 +790,7 @@
   };
   const title = (s) => {
     const d = [...new Set(SLOTS.map(([k]) => PARTS.find((p) => p.id === s[k][0]).design))];
-    return d.length === 1 ? d[0] : d.slice(0, 3).join(' + ') + (d.length > 3 ? ' + more' : '');
+    return d.length < 3 ? d.join(' and ') : d.slice(0, 2).join(', ') + ' and more';
   };
   const rows = () =>
     SLOTS.flatMap(([k, n]) => {
@@ -776,58 +865,79 @@
     const st = $('stage').classList;
     st.toggle('look', !!look);
     st.toggle('two', !!look && look.k === 'flight' && look.j === undefined);
+    st.toggle('solo', !!look && !node[look.k]);
     $('close').textContent = look ? 'Whole dart' : 'Close-up';
     $('close').setAttribute('aria-pressed', !!look);
+    const q = look ? l.filter((r) => r.k === look.k) : l;
+    paintWall([...new Set(q.flatMap((r) => (r.u ? [r.t[1], r.u[1]] : [r.t[1]])))]);
     if (!look) {
-      st.remove('pale');
-      $('head').textContent = 'Fantasy dart builder';
-      $('len').textContent = cm().toFixed(1) + ' cm';
-      $('ratio').textContent = 'long at ' + (S.scale / 20).toFixed(2).replace(/\.?0+$/, '') + ':1';
+      $('head').textContent = title(S);
+      $('len').textContent = cm().toFixed(0) + ' cm long';
       return;
     }
-    const q = l.filter((r) => r.k === look.k),
-      i = q[look.j || 0],
-      c = [1, 3, 5].map((n) => parseInt(i.t[1].slice(n, n + 2), 16));
-    st.toggle('pale', (c[0] * 0.3 + c[1] * 0.59 + c[2] * 0.11) / 255 < 0.42);
+    const i = q[look.j || 0];
     $('head').textContent =
       look.k === 'flight' ? i.p.design + ' flight' + (look.j === undefined ? '' : ' piece ' + (look.j + 1)) : i.n;
     $('len').textContent =
-      look.k === 'flight'
+      (look.k === 'flight'
         ? cmm(i.p.size[0]) + ' x ' + cmm(i.p.size[1]) + ' cm'
-        : Math.round((i.p.tall * S.scale) / 100) + ' mm tall';
-    $('ratio').textContent =
-      (look.k === 'flight' ? (look.j === undefined ? no(i) : noAB(i)) : no(i)) +
-      ', ' +
-      (matchMedia('(pointer:fine)').matches ? 'drag to turn, scroll to zoom' : 'drag to turn, pinch to zoom');
+        : Math.round((i.p.tall * S.scale) / 100) + ' mm tall') +
+      ', part ' +
+      (look.k === 'flight' && look.j !== undefined ? noAB(i) : no(i));
   };
   const show = () => {
-    $('slots').innerHTML = SLOTS.map(
-      ([k, n]) =>
-        `<button role="tab" data-k="${k}" aria-selected="${k === slot}">${icon(part(k), tint(S[k][1])[1], tint(S[k][2] || S[k][1])[1])}${n}</button>`,
-    ).join('');
+    if (!MARK.tip)
+      for (const [k, n] of SLOTS) {
+        const b = (MARK[k] = document.createElement('button'));
+        b.dataset.k = k;
+        b.innerHTML = `<span>${n.replace(' half', '')}</span>`;
+        $('marks').append(b);
+      }
+    for (const [k] of SLOTS) MARK[k].setAttribute('aria-pressed', k === slot);
     const now = tint(S[slot][1]),
       two = part(slot).detail;
-    if (!two) layer = 0;
-    $('layers').hidden = !two;
-    $('hint').hidden = !part(slot).plain;
-    $('hint').textContent = flat()
-      ? 'Plain flight, one colour. Pick another detail colour to add the border line.'
-      : 'With a border line. Pick the same colour for both to get the plain flight.';
-    [...$('layers').children].forEach((b, i) => b.setAttribute('aria-pressed', i === layer));
-    $('kinds').innerHTML = KINDS.map(
-      ([k, n]) => `<button data-k="${k}" aria-pressed="${k === kind}">${n}</button>`,
-    ).join('');
+    if ((layer === 1 && !two) || (layer === 2 && !S.ring)) layer = 0;
+    $('layers').innerHTML = [
+      ['Main colour', 1],
+      ['Detail', two],
+      ['Ring', S.ring],
+    ]
+      .map(([n, y], i) => (y ? `<button data-l="${i}" aria-pressed="${i === layer}">${n}</button>` : ''))
+      .join('');
+    $('all').hidden = layer === 2;
+    $('hint').textContent =
+      layer === 2 || !part(slot).plain
+        ? ''
+        : flat()
+          ? 'A different detail colour adds a border line.'
+          : 'The same colour twice removes the border line.';
+    const tabs = (l, on) =>
+      l.map(([k, n]) => `<button data-k="${k}" aria-pressed="${k === on}">${n}</button>`).join('');
+    $('kinds').innerHTML = tabs(KINDS, kind);
+    $('dkinds').innerHTML = tabs([...KINDS, ['mine', 'Saved']], rack);
     $('parts').innerHTML = of(slot)
       .filter((p) => kindOf(p) === kind)
       .map(
         (p) =>
-          `<button data-id="${esc(p.id)}" aria-pressed="${p.id === S[slot][0]}">${icon(p, now[1], tint(S[slot][2] || S[slot][1])[1])}<span>${esc(p.design)}</span><small class="no">${p.no2 && p.id === S[slot][0] && flat() ? p.no2 : p.no}</small>${p.note ? `<small>${esc(p.note)}</small>` : ''}</button>`,
+          `<button data-id="${esc(p.id)}" aria-pressed="${p.id === S[slot][0]}">${icon(p, now[1], tint(S[slot][2] || S[slot][1])[1])}<span>${esc(p.design)}</span></button>`,
       )
       .join('');
+    const lit = layer === 2 ? S.ring : S[slot][layer + 1] || S[slot][1];
     $('tints').innerHTML = TINTS.map(
       (t) =>
-        `<button data-t="${t[0]}" title="${t[0]}" aria-label="${t[0]}" aria-pressed="${t[0] === (S[slot][layer + 1] || S[slot][1])}"><i style="background:${t[1]}"></i></button>`,
+        `<button data-t="${t[0]}" title="${t[0]}" aria-label="${t[0]}" aria-pressed="${t[0] === lit}"><i style="background:${t[1]}"></i></button>`,
     ).join('');
+    const same = SLOTS.map(([k]) => part(k).design).every((d, i, a) => d === a[0]) && part('nose').design;
+    $('sets').hidden = rack === 'mine';
+    $('mine').hidden = rack !== 'mine';
+    $('sets').innerHTML = DESIGNS.filter((d) =>
+      PARTS.some((p) => p.slot === 'nose' && p.design === d && kindOf(p) === rack),
+    )
+      .map(
+        (d) =>
+          `<button data-d="${esc(d)}" aria-pressed="${d === same}"><img src="pictures/darts/${d.toLowerCase()}.webp" alt="" width="58" height="132" />${esc(d)}</button>`,
+      )
+      .join('');
     const l = rows();
     if (look && !l.some((r) => r.k === look.k)) {
       look = null;
@@ -840,49 +950,31 @@
     $('list').innerHTML = l
       .map(
         (r) =>
-          `<li><i style="background:${r.u ? `linear-gradient(135deg,${r.t[1]} 50%,${r.u[1]} 50%)` : r.t[1]}"></i><b><em>${noAB(r)}</em>${esc(r.n)}${r.p.note && !r.p.plain ? ', ' + esc(r.p.note) : ''}</b><span>${r.c > 1 ? r.c + ' pieces' : '1 piece'}</span><small>${ink(r)}, ${Math.round(r.g)} g${r.k === 'flight' ? `, ${cmm(r.p.size[0])} x ${cmm(r.p.size[1])} cm, lay flat` : ', ' + Math.round((r.p.tall * S.scale) / 100) + ' mm tall'}${swap(r)}</small><div class="do"><button class="link" data-v="${r.k}"${r.j === undefined ? '' : ` data-j="${r.j}"`} aria-label="Look at ${esc(r.n)} in 3D">View</button></div></li>`,
+          `<li><i style="background:${r.u && r.u !== r.t ? `linear-gradient(135deg,${r.t[1]} 50%,${r.u[1]} 50%)` : r.t[1]}"></i><div><b>${shop(r) ? `<a href="${esc(shop(r))}" target="_blank" rel="noopener">${noAB(r)}</a>` : noAB(r)} ${esc(r.n)}${r.c > 1 ? ', 2 pieces' : ''}</b><small>${ink(r)}, ${Math.round(r.g)} g${swap(r)}</small></div><button data-v="${r.k}"${r.j === undefined ? '' : ` data-j="${r.j}"`} aria-label="Look at ${esc(r.n)} in 3D">View</button></li>`,
       )
       .join('');
-    const u = [...new Map(l.map((r) => [no(r), r])).values()];
-    $('picks').innerHTML = u
-      .map((r) => {
-        const t = `${no(r)}<small>${r.k === 'flight' ? 'Flight' : r.k === 'ring' ? 'Ring' : r.p.slot === 'stand' ? 'Stand foot' : r.p.slot === 'wall' ? 'Wall arm' : SLOTS.find((x) => x[0] === r.k)[1]}</small>`,
-          h = shop(r);
-        return `<li>${h ? `<a href="${esc(h)}" target="_blank" rel="noopener">${t}</a>` : t}</li>`;
-      })
-      .join('');
     $('how').textContent =
-      (u.some(shop)
-        ? `Tap a code to open it on MakerWorld and choose the plate with the same name. Print all ${u.length} at ${S.scale}%.`
-        : `These ${u.length} codes are your parts. Download them all as one file below, at ${S.scale}%.`) +
-      ' The first digit is the place in the dart, so 1 is a tip and 5 is a flight. A flight has two plates, A and B.';
-    $('rings').innerHTML = S.ring
-      ? TINTS.map(
-          (t) =>
-            `<button data-t="${t[0]}" title="${t[0]}" aria-label="${t[0]} ring" aria-pressed="${t[0] === S.ring}"><i style="background:${t[1]}"></i></button>`,
-        ).join('')
-      : '';
-    $('ring').setAttribute('aria-pressed', !!S.ring);
+      'Paste a link, or type the part codes. The first digit is the place in the dart, from 1 for the tip to 5 for the flight.';
+    $('ring').checked = !!S.ring;
     [...$('hold').children].forEach((b) => b.setAttribute('aria-pressed', b.dataset.h === (S.hold || '')));
-    $('sum').innerHTML = [
-      [Math.round(g / 5) * 5 + ' g', 'filament in all'],
-      [new Set(l.flatMap((r) => (r.u ? [r.t[0], r.u[0]] : [r.t[0]]))).size, 'colours'],
-      [Math.round(top) + ' mm', 'tallest part, fits a 256 mm printer'],
-    ]
-      .map((a) => `<div><b>${a[0]}</b><span>${a[1]}</span></div>`)
-      .join('');
+    $('ribbon').hidden = !S.hold;
+    const colours = new Set(l.flatMap((r) => (r.u ? [r.t[0], r.u[0]] : [r.t[0]]))).size;
+    $('sum').textContent =
+      `${l.reduce((s, r) => s + r.c, 0)} pieces, about ${Math.round(g / 5) * 5} g of filament in ${colours} ${colours > 1 ? 'colours' : 'colour'}. The tallest stands ${Math.round(top)} mm high.`;
     top1(l);
-    $('pct').textContent = S.scale + '% in the slicer';
+    $('pct').textContent = cm().toFixed(1) + ' cm long';
+    $('ratio').textContent = (S.scale / 20).toFixed(2).replace(/\.?0+$/, '') + ' times a real dart';
     $('scale').value = S.scale;
     $('undo').disabled = !past.length;
     const m = store();
-    $('none').hidden = m.length > 0;
-    $('mine').innerHTML = m
-      .map(
-        (d, i) =>
-          `<div><button data-open="${i}">${esc(d.name)}</button><button data-del="${i}" aria-label="Remove ${esc(d.name)}">Remove</button></div>`,
-      )
-      .join('');
+    $('mine').innerHTML =
+      m
+        .map(
+          (d, i) =>
+            `<div><button data-open="${i}">${esc(d.name)}</button><button data-del="${i}" aria-label="Remove ${esc(d.name)}">Remove</button></div>`,
+        )
+        .join('') +
+      `<p>${m.length ? 'Saved in this browser.' : 'Darts you save stay here, in this browser.'}</p><button data-keep>Save the dart on the wall</button>`;
     save();
   };
   const set = (f, mesh = true) => {
@@ -903,8 +995,10 @@
     }
   };
   const center = () => {
-    const b = document.querySelector('#parts [aria-pressed=true]');
-    if (b) $('parts').scrollLeft = b.offsetLeft - $('parts').clientWidth / 2 + b.clientWidth / 2;
+    for (const id of ['parts', 'sets']) {
+      const b = $(id).querySelector('[aria-pressed=true]');
+      if (b) $(id).scrollLeft = b.offsetLeft - $(id).offsetLeft - $(id).clientWidth / 2 + b.clientWidth / 2;
+    }
   };
   const follow = () => {
     kind = kindOf(part(slot));
@@ -920,20 +1014,68 @@
     }
     center();
   };
-  const say = (t) => {
+  let hush = 0;
+  const say = (t, stay) => {
+    clearTimeout(hush);
     $('said').textContent = t;
+    $('said').hidden = !t;
+    if (t && !stay) hush = setTimeout(() => ($('said').hidden = true), 5000);
+  };
+  $('said').onclick = () => String(getSelection()) || say('');
+  const go2 = (t) => {
+    tab = t;
+    $('app').dataset.tab = t;
+    want = apart || t === 'print' ? 34 : 0;
+    document.querySelectorAll('[data-pane]').forEach((p) => (p.hidden = p.dataset.pane !== t));
+    [...$('tabs').children].forEach((b) => b.setAttribute('aria-current', b.dataset.tab === t));
+    $('panel').scrollTop = 0;
+    if (look) enter(null);
+    else if (S) {
+      whole1();
+      fit();
+      go();
+    }
+    center();
+  };
+  $('tabs').onclick = (e) => {
+    const b = e.target.closest('button');
+    if (b) go2(b.dataset.tab);
   };
   const copy = async (t, ok) => {
     try {
       await navigator.clipboard.writeText(t);
       say(ok);
     } catch (e) {
-      say(t);
+      say(t, true);
     }
   };
-  $('slots').onclick = (e) => {
+  $('marks').onclick = (e) => {
     const b = e.target.closest('button');
     if (b) pick(b.dataset.k);
+  };
+  const flip = (n) => {
+    const l = of(slot),
+      i = (l.indexOf(part(slot)) + n + l.length) % l.length;
+    set((s) => (s[slot] = [l[i].id, s[slot][1], s[slot][2] || s[slot][1]]));
+  };
+  $('prev').onclick = () => flip(-1);
+  $('next').onclick = () => flip(1);
+  $('marks').onkeydown = (e) => {
+    const n = { ArrowUp: -1, ArrowDown: 1 }[e.key],
+      f = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!n && !f) return;
+    e.preventDefault();
+    if (f) return flip(f);
+    const i = SLOTS.findIndex((x) => x[0] === slot);
+    pick(SLOTS[(i + n + 5) % 5][0]);
+    MARK[slot].focus();
+  };
+  $('dkinds').onclick = (e) => {
+    const b = e.target.closest('button');
+    if (!b) return;
+    rack = b.dataset.k;
+    show();
+    $('sets').scrollLeft = 0;
   };
   $('kinds').onclick = (e) => {
     const b = e.target.closest('button');
@@ -952,7 +1094,8 @@
   };
   $('tints').onclick = (e) => {
     const b = e.target.closest('button');
-    if (b)
+    if (b && layer === 2) set((s) => (s.ring = b.dataset.t), false);
+    else if (b)
       set((s) => {
         const v = [...s[slot]];
         v[2] = v[2] || v[1];
@@ -963,7 +1106,7 @@
   $('layers').onclick = (e) => {
     const b = e.target.closest('button');
     if (b) {
-      layer = [...$('layers').children].indexOf(b);
+      layer = +b.dataset.l;
       show();
     }
   };
@@ -999,18 +1142,19 @@
     S.scale = +e.target.value;
     show();
   };
-  $('ring').onclick = () => set((s) => (s.ring = s.ring ? null : 'Gold'));
-  $('rings').onclick = (e) => {
-    const b = e.target.closest('button');
-    if (b) set((s) => (s.ring = b.dataset.t), false);
-  };
+  $('ring').onchange = () => set((s) => (s.ring = s.ring ? null : 'Gold'));
   $('hold').onclick = (e) => {
     const b = e.target.closest('button');
     if (b) set((s) => (s.hold = b.dataset.h), false);
   };
   $('sets').onclick = (e) => {
     const b = e.target.closest('button');
-    if (b) set((s) => Object.assign(s, whole(b.dataset.d)));
+    if (!b) return;
+    const x = $('sets').scrollLeft;
+    seed = DESIGNS.indexOf(b.dataset.d);
+    fresh = true;
+    set((s) => Object.assign(s, whole(b.dataset.d)));
+    $('sets').scrollLeft = x;
   };
   $('undo').onclick = () => {
     if (past.length) {
@@ -1023,12 +1167,15 @@
   };
   $('apart').onclick = (e) => {
     apart = !apart;
-    want = apart ? 34 : 0;
+    want = apart || tab === 'print' ? 34 : 0;
     e.currentTarget.setAttribute('aria-pressed', apart);
+    e.currentTarget.textContent = apart ? 'Put together' : 'Take apart';
     fit();
     go();
   };
-  $('mix').onclick = () =>
+  $('mix').onclick = () => {
+    seed++;
+    fresh = true;
     set((s) => {
       const r = (a) => a[(Math.random() * a.length) | 0],
         c = [r(TINTS)[0], r(TINTS)[0], r(TINTS)[0]];
@@ -1037,6 +1184,7 @@
         s[k] = [r(of(k)).id, c[n], c[(n + 1) % 3]];
       });
     });
+  };
   let busy = false;
   $('file').onclick = async (e) => {
     if (busy) return;
@@ -1105,8 +1253,7 @@
     $('codebox').value = '';
     say('');
     set((o) => Object.assign(o, s));
-    center();
-    scrollTo({ top: 0, behavior: still ? 'auto' : 'smooth' });
+    go2('shape');
   };
   $('save').onclick = () => {
     const m = store();
@@ -1114,18 +1261,18 @@
     try {
       localStorage.setItem('dart-mine', JSON.stringify(m.slice(0, 30)));
     } catch (e) {
-      say('This browser does not let the page save.');
+      return say('This browser does not let the page save.');
     }
     show();
+    if (tab === 'print') say('Saved. Find it under Darts, Saved.');
   };
   $('mine').onclick = (e) => {
     const b = e.target.closest('button');
     if (!b) return;
+    if (b.dataset.keep !== undefined) return $('save').onclick();
     const m = store();
     if (b.dataset.open) {
       set((s) => Object.assign(s, decode(m[b.dataset.open].code)));
-      center();
-      scrollTo({ top: 0, behavior: still ? 'auto' : 'smooth' });
     } else {
       m.splice(+b.dataset.del, 1);
       try {
@@ -1159,25 +1306,8 @@
         } catch (e) {}
         S = good(d && d.S) || linked() || good(old) || START();
         if (d && d.slot) slot = d.slot;
-        $('sets').innerHTML = KINDS.map(([k, n]) => {
-          const d = [
-            ...new Set(
-              of('nose')
-                .filter((p) => kindOf(p) === k)
-                .map((p) => p.design),
-            ),
-          ];
-          return d.length
-            ? `<h3>${n}</h3><div class="sets">${d.map((x) => `<button data-d="${esc(x)}">${esc(x)}</button>`).join('')}</div>`
-            : '';
-        }).join('');
-        const n = SLOTS.reduce((a, [k]) => a * of(k).length, 1),
-          c = SLOTS.reduce(
-            (a, [k]) => a + of(k).reduce((n, p) => n + (p.m ? p.m.length + (p.plain ? 2 : 0) : 1), 0),
-            0,
-          );
-        $('count').textContent =
-          `${n.toLocaleString('en')} different darts are possible with these ${c} parts, before you pick colours.`;
+        rack = kindOf(part('nose'));
+        go2(d.tab || (linked() || good(old) ? 'shape' : 'darts'));
         pick(slot);
         stack();
       })

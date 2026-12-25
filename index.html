@@ -17,124 +17,169 @@
     <meta property="og:image" content="https://iterathor.github.io/Fantasy-Dart-Builder/pictures/preview.png" />
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" href="pictures/icon.svg" type="image/svg+xml" />
-    <link rel="preload" href="fonts/barlow-condensed-latin-700.woff2" as="font" type="font/woff2" crossorigin />
-    <link rel="stylesheet" href="css/style.css" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="preload" href="fonts/sansita-latin-800.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="stylesheet" href="css/style.css?v=2" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
   </head>
   <body>
-    <main>
+    <main id="app" data-tab="shape">
       <div class="stage" id="stage">
-        <div class="board"></div>
+        <svg class="wires" viewBox="-101 -101 202 202" aria-hidden="true">
+          <circle r="4" />
+          <circle r="9" />
+          <circle r="56" />
+          <circle r="61" />
+          <circle r="95" />
+          <circle r="100" />
+          <path
+            d="M1.41 -8.89L15.64 -98.77M4.09 -8.02L45.40 -89.10M6.36 -6.36L70.71 -70.71M8.02 -4.09L89.10 -45.40M8.89 -1.41L98.77 -15.64M8.89 1.41L98.77 15.64M8.02 4.09L89.10 45.40M6.36 6.36L70.71 70.71M4.09 8.02L45.40 89.10M1.41 8.89L15.64 98.77M-1.41 8.89L-15.64 98.77M-4.09 8.02L-45.40 89.10M-6.36 6.36L-70.71 70.71M-8.02 4.09L-89.10 45.40M-8.89 1.41L-98.77 15.64M-8.89 -1.41L-98.77 -15.64M-8.02 -4.09L-89.10 -45.40M-6.36 -6.36L-70.71 -70.71M-4.09 -8.02L-45.40 -89.10M-1.41 -8.89L-15.64 -98.77"
+          />
+        </svg>
         <canvas
           id="view"
           aria-label="The dart you are building. Drag to turn it, pinch to zoom, tap a part to change it, tap twice for a close-up."
           role="img"
         ></canvas>
         <header>
-          <h1 id="head">Fantasy dart builder</h1>
-          <p><b id="len"></b> <span id="ratio"></span></p>
+          <div>
+            <h2 id="head"></h2>
+            <p id="len"></p>
+          </div>
+          <div class="tools">
+            <button id="undo" aria-label="Undo" title="Undo" disabled>
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <path d="M8.5 4.5 4 9l4.5 4.5M4 9h10a5.5 5.5 0 0 1 0 11H9" />
+              </svg></button
+            ><button id="mix" aria-label="Shuffle the whole dart" title="Shuffle the whole dart">
+              <svg viewBox="0 0 24 24" aria-hidden="true">
+                <rect x="4" y="4" width="16" height="16" rx="3.5" />
+                <path class="dot" d="M8.7 8.7h.01M15.3 8.7h.01M12 12h.01M8.7 15.3h.01M15.3 15.3h.01" />
+              </svg>
+            </button>
+          </div>
         </header>
-        <p id="wait">Loading the parts</p>
-        <div class="zoom" role="group" aria-label="Zoom">
-          <button id="more" aria-label="Zoom in">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16M4 12h16" /></svg></button
-          ><button id="mag" aria-label="Back to full size">1&times;</button
-          ><button id="less" aria-label="Zoom out">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16" /></svg>
+        <div class="marks" id="marks" role="group" aria-label="Part of the dart"></div>
+        <div class="flip" id="flip">
+          <button id="prev" aria-label="Previous design">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14.5 5.5 8 12l6.5 6.5" /></svg></button
+          ><button id="next" aria-label="Next design">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9.5 5.5 16 12l-6.5 6.5" /></svg>
           </button>
         </div>
-        <div class="acts">
-          <button id="close" aria-pressed="false">Close-up</button><button id="undo" disabled>Undo</button
-          ><button id="apart" aria-pressed="false">Take apart</button><button id="mix">Shuffle</button>
+        <p id="wait">Loading the parts</p>
+        <div class="foot">
+          <button id="apart" aria-pressed="false">Take apart</button>
+          <div class="zoom" role="group" aria-label="Zoom">
+            <button id="less" aria-label="Zoom out">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14" /></svg></button
+            ><button id="mag" aria-label="Back to full size">1&times;</button
+            ><button id="more" aria-label="Zoom in">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14" /></svg>
+            </button>
+          </div>
+          <button id="close" aria-pressed="false">Close-up</button>
         </div>
       </div>
-      <div class="panel">
-        <div class="slots" id="slots" role="tablist" aria-label="Part of the dart"></div>
-        <div class="kinds" id="kinds" role="group" aria-label="Kind of design"></div>
-        <div class="row" id="parts" aria-label="Designs for this part"></div>
-        <div class="layers" id="layers" hidden>
-          <button aria-pressed="true">Main colour</button><button aria-pressed="false">Detail colour</button>
+      <div class="panel" id="panel">
+        <div data-pane="darts">
+          <h1>Fantasy dart builder</h1>
+          <p class="lead">Take a finished dart, then swap any part.</p>
+          <div class="kinds" id="dkinds" role="group" aria-label="Kind of dart"></div>
+          <div class="rack" id="sets"></div>
+          <div class="mine" id="mine"></div>
         </div>
-        <p class="note" id="hint" hidden></p>
-        <div class="tints" id="tints" aria-label="Filament colour"></div>
-        <button class="link" id="all">Use this colour on every part</button>
-        <section class="size">
-          <h2>Size</h2>
-          <output id="pct" for="scale"></output>
-          <input id="scale" type="range" min="80" max="120" step="5" value="100" aria-label="Print size in percent" />
-          <div class="ticks"><span>4:1</span><span>5:1</span><span>6:1</span></div>
-        </section>
-        <section>
-          <h2>Add-ons</h2>
-          <div class="sets"><button id="ring" aria-pressed="false">Ring between the barrel halves</button></div>
-          <div class="tints" id="rings" aria-label="Ring colour"></div>
-          <div class="sets" id="hold" role="group" aria-label="Holder">
-            <button data-h="" aria-pressed="true">No holder</button><button data-h="stand">Table stand</button
+        <div data-pane="shape">
+          <div class="kinds" id="kinds" role="group" aria-label="Kind of design"></div>
+          <div class="tray" id="parts"></div>
+          <label class="ring"
+            ><input type="checkbox" id="ring" role="switch" /><span>Ring between nose and tail</span></label
+          >
+        </div>
+        <div data-pane="colour">
+          <div class="layers">
+            <div class="kinds" id="layers" role="group" aria-label="What to colour"></div>
+            <button class="plain" id="all">Use on all parts</button>
+          </div>
+          <div class="tints" id="tints" role="group" aria-label="Filament colour"></div>
+          <p class="note" id="hint"></p>
+        </div>
+        <div data-pane="print">
+          <div class="size">
+            <h2 id="pct"></h2>
+            <p id="ratio"></p>
+            <input id="scale" type="range" min="80" max="120" step="5" value="100" aria-label="Print size in percent" />
+          </div>
+          <div class="hold" id="hold" role="group" aria-label="Holder">
+            <button data-h="">No holder</button><button data-h="stand">Table stand</button
             ><button data-h="wall">Wall mount</button>
           </div>
+          <p class="note" id="ribbon">Tie a ribbon or rubber band across each V so the dart cannot roll out.</p>
+          <p class="sum" id="sum"></p>
+          <button class="main" id="file">Download for Bambu Studio</button>
           <p class="note">
-            A holder is two printed pieces. It goes on the print list, where you can look at it in 3D. Tie a ribbon or
-            rubber band across each V so the dart cannot roll out.
+            Set up for a P1S with a 0.4 mm nozzle and PLA. Nothing is test-printed yet, so print one joint first.
           </p>
-        </section>
-        <section>
-          <h2>Start from a complete dart</h2>
-          <p class="note" id="count"></p>
-          <div id="sets"></div>
-        </section>
-        <section>
-          <h2>Print these parts</h2>
-          <p class="note" id="how"></p>
-          <ul class="picks" id="picks" aria-label="Part codes"></ul>
-          <ul class="list" id="list"></ul>
-          <div class="sum" id="sum"></div>
-          <div class="pair">
-            <button class="main" id="file">Download for Bambu Studio</button
-            ><button class="link" id="copy">Copy the codes and print list</button
-            ><button class="link" id="share">Copy a link to this dart</button>
+          <div class="acts">
+            <button id="save">Save dart</button><button id="share">Copy link</button
+            ><button id="copy">Copy codes</button>
           </div>
-          <p class="note" id="filenote">
-            The 3MF holds the whole dart in the size you chose, with your colours and named plates. It is set up for a
-            P1S with a 0.4 mm nozzle and PLA. For another 256 mm printer, choose yours in Bambu Studio. Check each plate
-            before printing. More than one colour on a plate needs an AMS. These parts have not been test-printed yet,
-            so print one joint first.
-          </p>
-          <form class="code" id="open">
-            <input
-              id="codebox"
-              aria-label="Link to a dart, or part codes"
-              placeholder="Link, or S101 S201 S301 S401 S501"
-              autocomplete="off"
-              spellcheck="false"
-            /><button>Open</button>
-          </form>
-          <p class="note" id="said" role="status"></p>
-          <p class="note">
-            Weights are estimates for PLA. Stand every part on its wide end, nose up, without supports, and give the
-            tips a brim. Only the two flight pieces lie flat. Set the same size for all parts, or the threads will not
-            fit.
-          </p>
-          <p class="note">
-            Flight: push piece 1 into the shaft until it clicks. Then slide piece 2 over it from behind until that
-            clicks too.
-          </p>
-          <p class="note">
-            On engraved barrels the second colour is a band, so two filament changes at the heights in the list are
-            enough. Other details on tips, barrels and shafts need a multicolour printer, several filament changes or
-            paint. For a one-colour print, choose the same colour twice.
-          </p>
-        </section>
-        <section>
-          <h2>My darts</h2>
-          <p class="note" id="none">Save a dart to find it here again in this browser.</p>
-          <div class="mine" id="mine"></div>
-          <button class="link" id="save">Save this dart</button>
-        </section>
+          <h2>Parts to print</h2>
+          <ul class="list" id="list"></ul>
+          <details>
+            <summary>Before you print</summary>
+            <p>Another 256 mm printer: choose yours in Bambu Studio and check every plate again.</p>
+            <p>
+              Two colours on one plate need an AMS or a filament change at the heights in the list. For a one-colour
+              part, choose the same colour twice.
+            </p>
+            <p>
+              Parts stand on their wide end, nose up, without supports. Only the two flight pieces lie flat. Keep all
+              parts at the same size, or the threads will not fit. Weights are estimates for PLA.
+            </p>
+          </details>
+          <details>
+            <summary>Fitting the flight</summary>
+            <p>
+              Push piece 1 into the shaft until it clicks. Then slide piece 2 over it from behind until that clicks too.
+            </p>
+          </details>
+          <details id="codes">
+            <summary>Open a dart from a link or codes</summary>
+            <p id="how"></p>
+            <form class="code" id="open">
+              <input
+                id="codebox"
+                aria-label="Link to a dart, or part codes"
+                placeholder="S101 S201 S301 S401 S501"
+                autocomplete="off"
+                spellcheck="false"
+              /><button>Open dart</button>
+            </form>
+          </details>
+        </div>
       </div>
+      <nav id="tabs" aria-label="Steps">
+        <button data-tab="darts">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v18M12 3v18M18 3v18M3.5 8h17" /></svg>Darts</button
+        ><button data-tab="shape">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 2.5v5M9.5 7.5h5v7h-5zM12 14.5v2M12 16.5l-4 2.5v3l4-1.5 4 1.5v-3z" /></svg
+          ><span>Shape<span class="wide"> and colour</span></span></button
+        ><button data-tab="colour">
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="8.5" />
+            <circle cx="12" cy="12" r="2.5" /></svg
+          >Colour</button
+        ><button data-tab="print">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3.5v11M7.5 10.5l4.5 4.5 4.5-4.5M4 20h16" /></svg
+          >Print
+        </button>
+      </nav>
+      <p id="said" role="status" hidden></p>
     </main>
     <script src="lib/three.min.js"></script>
     <script src="settings.js"></script>
-    <script src="js/export.js"></script>
-    <script src="js/app.js"></script>
+    <script src="js/export.js?v=2"></script>
+    <script src="js/app.js?v=2"></script>
   </body>
 </html>

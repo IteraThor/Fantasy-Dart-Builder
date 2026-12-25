@@ -810,6 +810,9 @@ nav .wide {
   .th {
     height: 128px;
   }
+  .rack button {
+    font-size: 15px;
+  }
   .rack img {
     height: 190px;
     width: 84px;

@@ -50,4 +50,4 @@ Then open http://localhost:8000. Opening `index.html` directly does not work, be
 
 ## Included work by others
 
-[three.js](https://threejs.org) (MIT) and the Barlow fonts (SIL Open Font License). Their licences are in `lib/` and `fonts/`.
+[three.js](https://threejs.org) (MIT) and the Barlow and Sansita fonts (SIL Open Font License). Their licences are in `lib/` and `fonts/`.

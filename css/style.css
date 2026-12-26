@@ -170,6 +170,9 @@ main {
   touch-action: none;
   cursor: grab;
 }
+.stage header > div:first-child {
+  flex: 1;
+}
 .stage header {
   position: absolute;
   inset: 0 0 auto;
@@ -178,11 +181,14 @@ main {
   justify-content: space-between;
   gap: 12px;
   pointer-events: none;
+  align-items: flex-start;
 }
 .stage header h2 {
-  font-size: 28px;
-  line-height: 1;
-  text-wrap: balance;
+  font-size: 26px;
+  line-height: 1.15;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .stage header p {
   margin-top: 4px;

@@ -211,76 +211,151 @@
     st.setProperty('--wall', wall[0]);
     st.setProperty('--on', wall[1]);
   };
+  const ground = new THREE.Color();
   const light = () => {
     const c = !!look;
     sky.intensity = c ? 0.46 : 0.52;
-    sky.groundColor.set(wall ? wall[0] : '#888888');
+    sky.groundColor.lerp(ground.set(wall ? wall[0] : '#888888'), still || !len ? 1 : 0.1);
     sun[0].intensity = c ? 0.7 : 0.78;
     sun[1].intensity = c ? 0.3 : 0.24;
     sun[2].intensity = c ? 0.06 : 0.55;
   };
-  const bytes = (b) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0)),
-    MESH = {};
+  MESH = {};
   const flat = () => {
       const p = part('flight');
       return !!p.plain && S.flight[1] === (S.flight[2] || S.flight[1]);
     },
     plates = () => (flat() ? part('flight').plain : part('flight').m);
+  /* Models are unpacked in a worker, so that the dart keeps turning evenly meanwhile. */
+  const unpack = async (url) => {
+    const q = await fetch(url);
+    if (!q.ok) throw Error(q.status);
+    const m = await q.json(),
+      raw = (b) => Uint8Array.from(atob(b), (c) => c.charCodeAt(0)).buffer,
+      p = Float32Array.from(new Int16Array(raw(m.p)), (v) => v * m.q),
+      i = raw(m.i),
+      lo = [1e9, 1e9, 1e9],
+      hi = [-1e9, -1e9, -1e9];
+    for (let k = 0; k < p.length; k++) {
+      const a = k % 3;
+      if (p[k] < lo[a]) lo[a] = p[k];
+      if (p[k] > hi[a]) hi[a] = p[k];
+    }
+    return { p, n: new Int8Array(raw(m.n)), i: m.w === 2 ? new Uint16Array(i) : new Uint32Array(i), s: m.s, lo, hi };
+  };
+  let helper = null,
+    jobs = 0;
+  const waiting = new Map();
+  try {
+    helper = new Worker(
+      URL.createObjectURL(
+        new Blob([
+          `const unpack=${unpack};onmessage=async(e)=>{const[n,u]=e.data;try{const m=await unpack(u);postMessage([n,m],[m.p.buffer,m.n.buffer,m.i.buffer])}catch(x){postMessage([n,null,String(x)])}}`,
+        ]),
+      ),
+    );
+    helper.onmessage = (e) => {
+      const [n, m, x] = e.data,
+        w = waiting.get(n);
+      waiting.delete(n);
+      if (m) w[0](m);
+      else w[1](Error(x));
+    };
+    helper.onerror = () => {
+      helper = null;
+      for (const w of waiting.values()) unpack(w[2]).then(w[0], w[1]);
+      waiting.clear();
+    };
+  } catch (e) {}
+  const fetched = (url) =>
+    helper
+      ? new Promise((ok, no) => {
+          waiting.set(++jobs, [ok, no, url]);
+          helper.postMessage([jobs, url]);
+        })
+      : unpack(url);
+  const READY = {};
   const mesh = (id) =>
     (MESH[id] =
       MESH[id] ||
-      fetch('models/' + (id.slice(0, 2) === 'h/' ? 'print/' + id.slice(2) : 'whole/' + id) + '.json')
-        .then((r) => {
-          if (!r.ok) throw Error(r.status);
-          return r.json();
-        })
+      fetched(BASE + 'models/' + (id.slice(0, 2) === 'h/' ? 'print/' + id.slice(2) : 'whole/' + id) + '.json')
         .then((m) => {
-          const g = new THREE.BufferGeometry(),
-            p = Float32Array.from(new Int16Array(bytes(m.p).buffer), (v) => v * m.q);
-          g.setAttribute('position', new THREE.BufferAttribute(p, 3));
-          g.setAttribute('normal', new THREE.BufferAttribute(new Int8Array(bytes(m.n).buffer), 3, true));
-          const i = bytes(m.i).buffer;
-          g.setIndex(new THREE.BufferAttribute(m.w === 2 ? new Uint16Array(i) : new Uint32Array(i), 1));
+          const g = new THREE.BufferGeometry();
+          g.setAttribute('position', new THREE.BufferAttribute(m.p, 3));
+          g.setAttribute('normal', new THREE.BufferAttribute(m.n, 3, true));
+          g.setIndex(new THREE.BufferAttribute(m.i, 1));
           const n = g.index.count,
             s = m.s === undefined ? n : m.s;
           g.addGroup(0, s, 0);
           if (s < n) g.addGroup(s, n - s, 1);
-          g.computeBoundingSphere();
-          return g;
+          g.boundingBox = new THREE.Box3(new THREE.Vector3(...m.lo), new THREE.Vector3(...m.hi));
+          g.boundingSphere = g.boundingBox.getBoundingSphere(new THREE.Sphere());
+          return (READY[id] = g);
         })
         .catch((e) => {
           delete MESH[id];
           throw e;
         }));
-  const MAT = {};
-  for (const [k] of SLOTS)
-    MAT[k] = [0, 1].map(() => new THREE.MeshStandardMaterial({ roughness: 0.55, side: THREE.DoubleSide }));
-  /* engraved barrels: the second colour is a band between two heights */
-  const BAND = {};
-  for (const [k] of SLOTS) {
-    const b = (BAND[k] = { uB: { value: new THREE.Vector2(1, 0) }, uC: { value: new THREE.Color() } });
-    MAT[k][0].onBeforeCompile = (q) => {
-      Object.assign(q.uniforms, b);
+  /* Every place in the dart has two skins: the part you see, and the one it replaces while the change runs.
+     A skin is one mesh (two for a flight) with materials of its own. In the shader:
+     uB, uC: engraved barrels have their second colour in a band between two heights.
+     uK: what is left of the part, as a stretch along the dart. uA: how to get that height from a corner. */
+  const node = {},
+    Q = {};
+  const patch = (m, u) => {
+    m.onBeforeCompile = (q) => {
+      Object.assign(q.uniforms, u);
       q.vertexShader =
-        'varying float vH;\n' +
-        q.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvH=position.z;');
+        'uniform vec4 uA;varying float vH;varying float vK;\n' +
+        q.vertexShader.replace(
+          '#include <begin_vertex>',
+          '#include <begin_vertex>\nvH=position.z;vK=dot(uA,vec4(position,1.));',
+        );
       q.fragmentShader =
-        'uniform vec2 uB;uniform vec3 uC;varying float vH;\n' +
+        'uniform vec2 uB;uniform vec3 uC;uniform vec2 uK;varying float vH;varying float vK;\n' +
         q.fragmentShader.replace(
           '#include <color_fragment>',
-          '#include <color_fragment>\nif(vH>uB.x&&vH<uB.y)diffuseColor.rgb=uC;',
+          '#include <color_fragment>\nif(vK<uK.x||vK>uK.y)discard;\nif(vH>uB.x&&vH<uB.y)diffuseColor.rgb=uC;',
         );
     };
-  }
-  const node = {};
+    return m;
+  };
+  const skin = (k) => {
+    const g = new THREE.Group(),
+      cut = { value: new THREE.Vector2(-1e9, 1e9) },
+      band = { uB: { value: new THREE.Vector2(1, 0) }, uC: { value: new THREE.Color() } };
+    const plates = (k === 'flight' ? [0, 1] : [0]).map(() => {
+      const axis = { value: new THREE.Vector4(0, 0, 1, 0) },
+        mats = [0, 1].map((i) =>
+          patch(new THREE.MeshStandardMaterial({ roughness: 0.55, side: THREE.DoubleSide }), {
+            uK: cut,
+            uA: axis,
+            uB: i ? { value: new THREE.Vector2(1, 0) } : band.uB,
+            uC: band.uC,
+          }),
+        ),
+        at = new THREE.Group(),
+        m = new THREE.Mesh(new THREE.BufferGeometry(), mats);
+      m.matrixAutoUpdate = false;
+      at.add(m);
+      g.add(at);
+      return { at, m, mats, axis };
+    });
+    g.visible = false;
+    return { g, plates, cut: cut.value, band, goal: [new THREE.Color(), new THREE.Color()], metal: [0, 0], part: null };
+  };
   for (const [k] of SLOTS) {
     node[k] = new THREE.Group();
     node[k].userData.slot = k;
     dart.add(node[k]);
+    const a = skin(k),
+      b = skin(k);
+    node[k].add(a.g, b.g);
+    /* now: on show, old: being replaced, t: progress, next: what to change to after that */
+    Q[k] = { now: a, old: null, spare: b, t: 1, next: null };
   }
   const rim = new THREE.MeshStandardMaterial({ roughness: 0.45, metalness: 0.2 }),
-    ringAt = new THREE.Group(),
-    plate2 = new THREE.Group();
+    ringAt = new THREE.Group();
   ringAt.userData.slot = 'tail';
   dart.add(ringAt);
   const prop = new THREE.Group(),
@@ -297,7 +372,7 @@
     base = 0;
   const pan = { x: 0, y: 0 },
     MAX = 12;
-  let len = 700,
+  let len = 0,
     wide = 200,
     gap = 0,
     want = 0,
@@ -306,35 +381,145 @@
     spin = 0.6,
     lean = 0,
     glow = 0,
+    ringed = 0,
+    ringGoal = 0,
+    fading = false,
     run = 0,
     turn = 0;
+  /* a skin takes its colours at once when it is new, and slides over to them when only the colour changed */
+  const tones = (q, k, at) => {
+    const c = S[k];
+    for (const i of [0, 1]) {
+      const t = tint(c[i + 1] || c[1]);
+      q.goal[i].set(t[1]).convertSRGBToLinear();
+      q.metal[i] = t[2] ? 1 : 0;
+    }
+    if (at || still) blend(q, 1);
+    else fading = true;
+  };
+  const blend = (q, f) => {
+    let far = 0;
+    for (const p of q.plates)
+      p.mats.forEach((m, i) => {
+        const g = q.goal[i];
+        far = Math.max(far, Math.abs(m.color.r - g.r) + Math.abs(m.color.g - g.g) + Math.abs(m.color.b - g.b));
+        m.color.lerp(g, f);
+        const s = f === 1 ? q.metal[i] : (m.metalness - 0.05) / 0.4 + (q.metal[i] - (m.metalness - 0.05) / 0.4) * f;
+        m.metalness = 0.05 + 0.4 * s;
+        m.roughness = 0.55 - 0.17 * s;
+      });
+    q.band.uC.value.lerp(q.goal[1], f);
+    return far * (1 - f);
+  };
+  const key = (k) => (k === 'flight' ? plates().join() : part(k).id);
   const paint = () => {
     if (S.ring) {
       const t = tint(S.ring);
       rim.color.set(t[1]).convertSRGBToLinear();
       rim.metalness = t[2] ? 0.45 : 0.05;
     }
-    for (const [k] of SLOTS)
-      MAT[k].forEach((m, i) => {
-        const t = tint(S[k][i + 1] || S[k][1]);
-        m.color.set(t[1]).convertSRGBToLinear();
-        m.metalness = t[2] ? 0.45 : 0.05;
-        m.roughness = t[2] ? 0.38 : 0.55;
-      });
-    for (const [k] of SLOTS) {
-      const b = part(k).band;
-      BAND[k].uB.value.set(...(b || [1, 0]));
-      BAND[k].uC.value.set(tint(S[k][2] || S[k][1])[1]).convertSRGBToLinear();
-    }
+    /* a part that is about to be replaced keeps its old colours */
+    for (const [k] of SLOTS) if (Q[k].now.key === key(k) && !Q[k].next) tones(Q[k].now, k);
   };
+  const dress = (q, k, d) => {
+    q.part = d.p;
+    q.key = d.key;
+    q.long = k === 'flight' ? -d.p.low : k === 'tip' ? d.p.tall : d.p.shoulder;
+    d.g.forEach((g, j) => {
+      const l = q.plates[j];
+      l.m.geometry = g;
+      if (d.p.m) l.m.matrix.fromArray(d.p.seats[j]);
+      else l.m.matrix.identity();
+      const e = l.m.matrix.elements;
+      l.axis.value.set(e[2], e[6], e[10], e[14]);
+      l.m.matrixWorldNeedsUpdate = true;
+    });
+    q.band.uB.value.set(...(d.p.band || [1, 0]));
+    q.box = skinBox(q);
+    tones(q, k, true);
+  };
+  const skinBox = (q) => {
+    const b = new THREE.Box3();
+    for (const l of q.plates) b.union(l.m.geometry.boundingBox.clone().applyMatrix4(l.m.matrix));
+    return b;
+  };
+  const swapTo = (k, d, wait) => {
+    const q = Q[k];
+    if (q.old) return void (q.next = d.key === q.now.key ? null : d);
+    if (d.key === q.now.key) return;
+    const n = q.spare;
+    dress(n, k, d);
+    n.g.visible = true;
+    if (still || !q.now.part) {
+      q.spare = q.now;
+      q.spare.g.visible = false;
+      q.now = n;
+      q.t = 1;
+    } else {
+      q.old = q.now;
+      q.now = n;
+      q.t = -wait;
+    }
+    settle(k);
+  };
+  const ease = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+  /* old and new part share the same length at every moment, and meet at a cut that runs from rear to tip */
+  const settle = (k) => {
+    const q = Q[k],
+      n = q.now,
+      o = q.old;
+    if (!o) {
+      n.g.scale.z = 1;
+      n.cut.set(-1e9, 1e9);
+      return;
+    }
+    const e = ease(q.t),
+      long = o.long + (n.long - o.long) * e,
+      sn = long / n.long,
+      so = long / o.long,
+      lo = Math.min(n.box.min.z * sn, o.box.min.z * so) - 0.5,
+      hi = Math.max(n.box.max.z * sn, o.box.max.z * so) + 0.5,
+      z = lo + (hi - lo) * e;
+    n.g.scale.z = sn;
+    o.g.scale.z = so;
+    n.cut.set(-1e9, z / sn);
+    o.cut.set(z / so, 1e9);
+  };
+  const changing = () => SLOTS.some(([k]) => Q[k].old) || ringed !== ringGoal;
+  const advance = (dt) => {
+    for (const [k] of SLOTS) {
+      const q = Q[k];
+      if (!q.old) continue;
+      q.t += (dt / 560) * (q.next ? 2.6 : 1);
+      if (q.t >= 1) {
+        q.t = 1;
+        q.old.g.visible = false;
+        q.spare = q.old;
+        q.old = null;
+        if (q.next) {
+          const d = q.next;
+          q.next = null;
+          swapTo(k, d, 0);
+        }
+      }
+      settle(k);
+    }
+    if (ringed !== ringGoal)
+      ringed = still ? ringGoal : ringed < ringGoal ? Math.min(1, ringed + dt / 380) : Math.max(0, ringed - dt / 380);
+  };
+  const best = (id, hd) => (hd && READY['h/' + id]) || mesh(id);
   const stack = async () => {
     const n = ++turn,
-      ps = SLOTS.map(([k]) => part(k));
+      ps = SLOTS.map(([k]) => part(k)),
+      keys = SLOTS.map(([k]) => key(k)),
+      ringOn = !!S.ring;
     let gs;
     try {
-      gs = await Promise.all(
-        [...ps.slice(0, 4).map((p) => p.id), ...plates(), ...(S.ring ? [extra('ring').id] : [])].map(mesh),
-      );
+      gs = await Promise.all([
+        ...ps.slice(0, 4).map((p) => best(p.id, p.hd)),
+        ...plates().map((i) => mesh(i)),
+        ...(ringOn ? [best(extra('ring').id, extra('ring').hd)] : []),
+      ]);
     } catch (e) {
       $('wait').textContent = 'A part could not be loaded. Tap it again to retry.';
       $('wait').hidden = false;
@@ -342,41 +527,61 @@
     }
     if (n !== turn) return;
     $('wait').hidden = true;
-    ps.forEach((p, i) => {
-      const g = node[p.slot];
-      g.clear();
-      if (p.m)
-        p.seats.forEach((s, j) => {
-          const m = new THREE.Mesh(gs[4 + j], MAT.flight);
-          m.matrixAutoUpdate = false;
-          m.matrix.fromArray(s);
-          if (j) {
-            plate2.clear();
-            plate2.add(m);
-            g.add(plate2);
-          } else g.add(m);
-        });
-      else g.add(new THREE.Mesh(gs[i], MAT[p.slot]));
-    });
-    ringAt.clear();
-    if (gs[6]) ringAt.add(new THREE.Mesh(gs[6], rim));
-    let z = 0;
-    node.shaft.userData.z = 0;
-    node.flight.userData.z = 0;
-    for (const k of ['shaft', 'tail', 'nose']) {
-      z += part(k).shoulder;
-      if (k === 'tail') {
-        ringAt.userData.z = z;
-        if (S.ring) z += extra('ring').tall;
-      }
-      node[{ shaft: 'tail', tail: 'nose', nose: 'tip' }[k]].userData.z = z;
+    const fresh = SLOTS.filter(([k], i) => Q[k].now.key !== keys[i]).length > 1;
+    ps.forEach((p, i) =>
+      swapTo(
+        SLOTS[i][0],
+        { p, key: keys[i], g: p.m ? gs.slice(4, 6) : [gs[i]] },
+        /* a whole new dart changes as one sweep from the flight to the tip */
+        fresh ? { flight: 0, shaft: 0.13, tail: 0.26, nose: 0.39, tip: 0.52 }[SLOTS[i][0]] : 0,
+      ),
+    );
+    if (gs[6]) {
+      ringAt.clear();
+      ringAt.add(new THREE.Mesh(gs[6], rim));
     }
+    ringGoal = ringOn ? 1 : 0;
+    if (still || !len) ringed = ringGoal;
     len = measure().len;
-    wide = measure().wide;
     paint();
     fit();
     go();
     sharp();
+    ahead();
+  };
+  /* have the neighbours ready before somebody asks for them */
+  const ahead = () => {
+    if (navigator.connection && navigator.connection.saveData) return;
+    const l = of(slot),
+      i = l.indexOf(part(slot));
+    for (const d of [1, -1, 2]) {
+      const p = l[(i + d + l.length) % l.length];
+      if (!p.m) mesh(p.id).catch(() => {});
+      else for (const x of plates(p)) mesh(x).catch(() => {});
+    }
+  };
+  /* sizes as they are on show, also halfway through a change */
+  const shown = () => {
+    const v = (k, f) => {
+        const q = Q[k],
+          b = f(q.now);
+        return q.old ? f(q.old) + (b - f(q.old)) * ease(q.t) : b;
+      },
+      L = {};
+    for (const [k] of SLOTS) L[k] = v(k, (q) => q.long);
+    const ring = extra('ring').tall * ease(ringed),
+      tail = L.shaft,
+      nose = tail + L.tail + ring,
+      tip = nose + L.nose;
+    return {
+      L,
+      ring,
+      low: -L.flight,
+      len: tip + L.tip + L.flight,
+      wide: v('flight', (q) => q.part.span),
+      rear: v('flight', (q) => q.part.size[1]),
+      z: { flight: 0, shaft: 0, tail, nose, tip, ring: tail + L.tail },
+    };
   };
   const measure = () => {
     const f = part('flight'),
@@ -394,30 +599,48 @@
     };
   };
   const at = () => (look.k === 'ring' ? ringAt : node[look.k] || prop);
+  const apartZ = (g) => {
+    for (const [k] of SLOTS)
+      for (const q of [Q[k].now, Q[k].old]) if (q && q.plates[1]) q.plates[1].at.position.z = -g * (look ? 3.3 : 1.6);
+  };
   const boxOf = () => {
-    const b = new THREE.Box3(),
-      add = (o) => {
-        if (!o.visible) return;
-        if (o.isMesh) {
-          const g = o.geometry;
-          if (!g.boundingBox) g.computeBoundingBox();
-          const c = g.boundingBox.clone();
-          if (!o.matrixAutoUpdate) c.applyMatrix4(o.matrix);
-          if (o.parent === plate2) c.translate(plate2.position);
-          b.union(c);
-        } else o.children.forEach(add);
+    const b = new THREE.Box3();
+    if (!node[look.k]) {
+      for (const m of at().children) if (m.geometry.boundingBox) b.union(m.geometry.boundingBox);
+      return b;
+    }
+    const q = Q[look.k],
+      of1 = (n) => {
+        const c = new THREE.Box3();
+        n.plates.forEach((l, j) => {
+          if (look.j !== undefined && look.j !== j) return;
+          const d = l.m.geometry.boundingBox.clone().applyMatrix4(l.m.matrix).translate(l.at.position);
+          c.union(d);
+        });
+        c.min.z *= n.g.scale.z;
+        c.max.z *= n.g.scale.z;
+        return c;
       };
-    at().children.forEach(add);
+    if (!q.now.part) return b;
+    b.copy(of1(q.now));
+    if (q.old) {
+      const o = of1(q.old),
+        e = 1 - ease(q.t);
+      b.min.lerp(o.min, e);
+      b.max.lerp(o.max, e);
+    }
     return b;
   };
   const only = () => {
     light();
-    const f = look && look.k === 'flight' ? look.j : undefined,
-      c = node.flight.children;
-    if (c[0]) c[0].visible = f !== 1;
-    plate2.visible = f !== 0;
+    const f = look && look.k === 'flight' ? look.j : undefined;
+    for (const q of [Q.flight.now, Q.flight.old])
+      if (q) {
+        q.plates[0].at.visible = f !== 1;
+        q.plates[1].at.visible = f !== 0;
+      }
     for (const [k] of SLOTS) node[k].visible = !look || look.k === k;
-    ringAt.visible = !look || look.k === 'ring';
+    ringAt.visible = look ? look.k === 'ring' : ringed > 0.01;
     prop.visible = !!look && at() === prop;
   };
   const place = () => {
@@ -453,12 +676,12 @@
     if (!S) return;
     const w = cv.clientWidth,
       h = cv.clientHeight;
-    if (!w || !S) return;
+    if (!w || !Q.tip.now.part) return;
     if (w !== seenW || h !== seenH) R.setSize((seenW = w), (seenH = h), false);
     cam.aspect = w / h;
     if (look) {
       only();
-      plate2.position.z = -want * 3.3;
+      apartZ(want);
       const b = boxOf();
       if (b.isEmpty()) return;
       const H = b.max.z - b.min.z,
@@ -473,7 +696,7 @@
     /* upright while building, lying down on the print tab where the stage is wide */
     laid = tab === 'print' && w / h > 1.15 ? 1 : 0;
     if (still) lay = laid;
-    const m = measure(),
+    const m = shown(),
       L = m.len + want * 5.6 + 10,
       a = lay * 1.5;
     tilt.rotation.z = -a;
@@ -493,48 +716,60 @@
   /* the names beside the dart and the two arrows follow the parts */
   const spot3 = new THREE.Vector3(),
     MARK = {};
+  const move = (e, t) => {
+    if (e.dataset.at !== t) e.style.transform = e.dataset.at = t;
+  };
   const label = () => {
     if (look || zoom > 1.01 || tab === 'print' || tab === 'darts' || !MARK.tip) return;
     const w = cv.clientWidth,
       h = cv.clientHeight,
       px = h / (2 * cam.position.z * Math.tan((cam.fov * Math.PI) / 360)),
-      half = (measure().wide / 2) * px,
+      m = shown(),
+      half = (m.wide / 2) * px,
       from = Math.max(26, w / 2 - half - 130);
     /* never closer than a finger, never over the buttons at the bottom */
     const under = h - (innerWidth >= 900 ? 100 : 64),
       step = Math.min(42, (under - 84) / 4);
     let y = -99;
     for (const [n, k] of ['tip', 'nose', 'tail', 'shaft', 'flight'].entries()) {
-      const p = part(k),
-        mid = k === 'flight' ? p.low + p.size[1] * 0.45 : k === 'tip' ? p.tall * 0.5 : p.shoulder / 2;
+      const mid = k === 'flight' ? m.low + m.rear * 0.45 : m.L[k] / 2;
       spot3.set(0, 0, node[k].position.z + mid);
       dart.updateWorldMatrix(true, false);
       spot3.applyMatrix4(dart.matrixWorld).project(cam);
       y = Math.min(under - (4 - n) * step, Math.max(y + step, ((1 - spot3.y) / 2) * h));
       const side = k === 'flight' ? half : 24 * px,
         b = MARK[k];
-      b.style.transform = `translate(${from}px,${y.toFixed(1)}px)`;
-      b.style.width = Math.max(64, w / 2 - side - 8 - from).toFixed(0) + 'px';
+      move(b, `translate(${from.toFixed(1)}px,${y.toFixed(1)}px)`);
+      const wide = Math.max(64, w / 2 - side - 8 - from).toFixed(0) + 'px';
+      if (b.style.width !== wide) b.style.width = wide;
       if (k === slot)
-        $('flip').style.transform =
-          `translate(${Math.min(w - 118, w / 2 + half + 18).toFixed(0)}px,${Math.min(y, h - 76).toFixed(1)}px)`;
+        /* the arrows keep to their column, so that the next tap lands on them again */
+        move(
+          $('flip'),
+          `translate(${Math.min(w - 118, w / 2 + 95 * px + 18).toFixed(1)}px,${Math.min(y, h - 76).toFixed(1)}px)`,
+        );
     }
   };
   const draw = () => {
     only();
-    const m = measure(),
+    const m = shown(),
       mid = m.len / 2 + m.low + gap * 0.6;
     const step = { flight: -1.5, shaft: 0, tail: 1, nose: 2, tip: 3 };
     for (const [k] of SLOTS) {
-      node[k].position.z = node[k].userData.z + gap * step[k] - mid;
-      for (const m of MAT[k]) {
-        m.emissive.setRGB(1, 1, 1);
-        m.emissiveIntensity = k === slot && !look ? glow * 0.1 : 0;
-      }
+      node[k].position.z = m.z[k] + gap * step[k] - mid;
+      const g = k === slot && !look ? glow * 0.1 : 0;
+      for (const q of [Q[k].now, Q[k].old])
+        if (q)
+          for (const l of q.plates)
+            for (const x of l.mats) {
+              x.emissive.setRGB(1, 1, 1);
+              x.emissiveIntensity = g;
+            }
     }
-    ringAt.position.z = (ringAt.userData.z || 0) + gap * 1.5 - mid;
+    ringAt.position.z = m.z.ring + gap * 1.5 - mid;
+    ringAt.scale.z = look ? 1 : Math.max(0.001, ease(ringed));
     ringAt.rotation.z = spin;
-    plate2.position.z = -gap * (look ? 3.3 : 1.6);
+    apartZ(gap);
     if (look) {
       const b = boxOf(),
         g = at();
@@ -547,25 +782,38 @@
     R.render(scene, cam);
     label();
   };
-  const tick = () => {
+  let then = 0;
+  const tick = (now) => {
     run = 0;
     if (!S || !len) return;
+    /* everything runs by the clock, not by frames, so it looks the same on slow and fast screens */
+    const dt = then ? Math.min(50, Math.max(1, now - then)) : 16.7,
+      soft = (k) => 1 - Math.exp(-dt * k);
+    then = now;
     const d = want - gap;
-    gap = Math.abs(d) < 0.3 || still ? want : gap + d * 0.14;
-    glow *= 0.94;
-    if (lay !== laid) {
-      lay = still || Math.abs(laid - lay) < 0.004 ? laid : lay + (laid - lay) * 0.16;
-      if (!look) fit();
+    gap = Math.abs(d) < 0.3 || still ? want : gap + d * soft(0.009);
+    glow *= 1 - soft(0.0037);
+    let refit = changing();
+    if (refit) advance(dt);
+    if (fading) {
+      fading = false;
+      for (const [k] of SLOTS) if (blend(Q[k].now, soft(0.011)) > 0.004) fading = true;
     }
+    if (lay !== laid) {
+      lay = still || Math.abs(laid - lay) < 0.004 ? laid : lay + (laid - lay) * soft(0.0105);
+      refit = refit || !look;
+    }
+    if (refit) fit();
     const calm = look || zoom > 1.01;
-    if (!hold && !still && on && !calm) spin += 0.005;
+    if (!hold && !still && on && !calm) spin += dt * 0.0003;
     if (goal !== zoom) {
-      zoom = still || Math.abs(goal - zoom) < 0.01 ? goal : zoom + (goal - zoom) * 0.2;
+      zoom = still || Math.abs(goal - zoom) < 0.01 ? goal : zoom + (goal - zoom) * soft(0.0134);
       place();
     }
     draw();
-    if ((!still && on && !calm) || gap !== want || goal !== zoom || lay !== laid || glow > 0.02)
+    if ((!still && on && !calm) || changing() || fading || gap !== want || goal !== zoom || lay !== laid || glow > 0.02)
       run = requestAnimationFrame(tick);
+    else then = 0;
   };
   const go = () => {
     if (!run) run = requestAnimationFrame(tick);
@@ -709,9 +957,10 @@
     if (!p.hd) return;
     mesh('h/' + p.id)
       .then((g) => {
-        const m = group.children[0];
-        const now = node[p.slot] ? part(p.slot) : extra(p.slot);
-        if (now !== p || !m || !m.isMesh || m.geometry === g) return;
+        const q = node[p.slot] && Q[p.slot].now,
+          m = q ? q.plates[0].m : group.children[0];
+        if (q ? q.part !== p : extra(p.slot) !== p) return;
+        if (!m || !m.isMesh || m.geometry === g) return;
         m.geometry = g;
         go();
       })
@@ -765,6 +1014,8 @@
   };
   const size = new ResizeObserver(() => {
     fit();
+    /* a canvas is empty after a change of size, so draw before the browser shows it */
+    if (S && len) draw();
     go();
   });
   size.observe($('stage'));
@@ -790,7 +1041,7 @@
   };
   const title = (s) => {
     const d = [...new Set(SLOTS.map(([k]) => PARTS.find((p) => p.id === s[k][0]).design))];
-    return d.length < 3 ? d.join(' and ') : d.slice(0, 2).join(', ') + ' and more';
+    return d.length < 3 ? d.join(' and ') : `${d[0]} and ${d.length - 1} more`;
   };
   const rows = () =>
     SLOTS.flatMap(([k, n]) => {
@@ -885,6 +1136,20 @@
       ', part ' +
       (look.k === 'flight' && look.j !== undefined ? noAB(i) : no(i));
   };
+  /* Lists stay as they are when only the choice in them changed: no flicker, and the scroll position is kept. */
+  const put = (id, html, on) => {
+    const e = $(id);
+    if (e.was !== html) {
+      e.was = html;
+      e.innerHTML = html;
+      e.fresh = true;
+    }
+    if (on)
+      for (const b of e.children) {
+        const v = String(on(b.dataset));
+        if (b.getAttribute('aria-pressed') !== v) b.setAttribute('aria-pressed', v);
+      }
+  };
   const show = () => {
     if (!MARK.tip)
       for (const [k, n] of SLOTS) {
@@ -897,13 +1162,17 @@
     const now = tint(S[slot][1]),
       two = part(slot).detail;
     if ((layer === 1 && !two) || (layer === 2 && !S.ring)) layer = 0;
-    $('layers').innerHTML = [
-      ['Main colour', 1],
-      ['Detail', two],
-      ['Ring', S.ring],
-    ]
-      .map(([n, y], i) => (y ? `<button data-l="${i}" aria-pressed="${i === layer}">${n}</button>` : ''))
-      .join('');
+    put(
+      'layers',
+      [
+        ['Main colour', 1],
+        ['Detail', two],
+        ['Ring', S.ring],
+      ]
+        .map(([n, y], i) => (y ? `<button data-l="${i}">${n}</button>` : ''))
+        .join(''),
+      (d) => +d.l === layer,
+    );
     $('all').hidden = layer === 2;
     $('hint').textContent =
       layer === 2 || !part(slot).plain
@@ -911,33 +1180,43 @@
         : flat()
           ? 'A different detail colour adds a border line.'
           : 'The same colour twice removes the border line.';
-    const tabs = (l, on) =>
-      l.map(([k, n]) => `<button data-k="${k}" aria-pressed="${k === on}">${n}</button>`).join('');
-    $('kinds').innerHTML = tabs(KINDS, kind);
-    $('dkinds').innerHTML = tabs([...KINDS, ['mine', 'Saved']], rack);
-    $('parts').innerHTML = of(slot)
-      .filter((p) => kindOf(p) === kind)
-      .map(
-        (p) =>
-          `<button data-id="${esc(p.id)}" aria-pressed="${p.id === S[slot][0]}">${icon(p, now[1], tint(S[slot][2] || S[slot][1])[1])}<span>${esc(p.design)}</span></button>`,
-      )
-      .join('');
+    const tabs = (id, l, on) =>
+      put(id, l.map(([k, n]) => `<button data-k="${k}">${n}</button>`).join(''), (d) => d.k === on);
+    tabs('kinds', KINDS, kind);
+    tabs('dkinds', [...KINDS, ['mine', 'Saved']], rack);
+    put(
+      'parts',
+      of(slot)
+        .filter((p) => kindOf(p) === kind)
+        .map(
+          (p) =>
+            `<button data-id="${esc(p.id)}">${icon(p, now[1], tint(S[slot][2] || S[slot][1])[1])}<span>${esc(p.design)}</span></button>`,
+        )
+        .join(''),
+      (d) => d.id === S[slot][0],
+    );
     const lit = layer === 2 ? S.ring : S[slot][layer + 1] || S[slot][1];
-    $('tints').innerHTML = TINTS.map(
-      (t) =>
-        `<button data-t="${t[0]}" title="${t[0]}" aria-label="${t[0]}" aria-pressed="${t[0] === lit}"><i style="background:${t[1]}"></i></button>`,
-    ).join('');
+    put(
+      'tints',
+      TINTS.map(
+        (t) =>
+          `<button data-t="${t[0]}" title="${t[0]}" aria-label="${t[0]}"><i style="background:${t[1]}"></i></button>`,
+      ).join(''),
+      (d) => d.t === lit,
+    );
     const same = SLOTS.map(([k]) => part(k).design).every((d, i, a) => d === a[0]) && part('nose').design;
     $('sets').hidden = rack === 'mine';
     $('mine').hidden = rack !== 'mine';
-    $('sets').innerHTML = DESIGNS.filter((d) =>
-      PARTS.some((p) => p.slot === 'nose' && p.design === d && kindOf(p) === rack),
-    )
-      .map(
-        (d) =>
-          `<button data-d="${esc(d)}" aria-pressed="${d === same}"><img src="pictures/darts/${d.toLowerCase()}.webp" alt="" width="58" height="132" />${esc(d)}</button>`,
-      )
-      .join('');
+    put(
+      'sets',
+      DESIGNS.filter((d) => PARTS.some((p) => p.slot === 'nose' && p.design === d && kindOf(p) === rack))
+        .map(
+          (d) =>
+            `<button data-d="${esc(d)}"><img src="pictures/darts/${d.toLowerCase()}.webp" alt="" width="58" height="132" />${esc(d)}</button>`,
+        )
+        .join(''),
+      (d) => d.d === same,
+    );
     const l = rows();
     if (look && !l.some((r) => r.k === look.k)) {
       look = null;
@@ -947,12 +1226,13 @@
     }
     const g = l.reduce((s, r) => s + r.g, 0),
       top = (Math.max(...l.map((r) => (r.k === 'flight' ? 0 : r.p.tall))) * S.scale) / 100;
-    $('list').innerHTML = l
+    const listed = l
       .map(
         (r) =>
           `<li><i style="background:${r.u && r.u !== r.t ? `linear-gradient(135deg,${r.t[1]} 50%,${r.u[1]} 50%)` : r.t[1]}"></i><div><b>${shop(r) ? `<a href="${esc(shop(r))}" target="_blank" rel="noopener">${noAB(r)}</a>` : noAB(r)} ${esc(r.n)}${r.c > 1 ? ', 2 pieces' : ''}</b><small>${ink(r)}, ${Math.round(r.g)} g${swap(r)}</small></div><button data-v="${r.k}"${r.j === undefined ? '' : ` data-j="${r.j}"`} aria-label="Look at ${esc(r.n)} in 3D">View</button></li>`,
       )
       .join('');
+    put('list', listed);
     $('how').textContent =
       'Paste a link, or type the part codes. The first digit is the place in the dart, from 1 for the tip to 5 for the flight.';
     $('ring').checked = !!S.ring;
@@ -986,7 +1266,6 @@
     show();
     paint();
     if (mesh) {
-      if (!still && !apart) gap = 16;
       stack();
       center();
     } else {
@@ -996,8 +1275,14 @@
   };
   const center = () => {
     for (const id of ['parts', 'sets']) {
-      const b = $(id).querySelector('[aria-pressed=true]');
-      if (b) $(id).scrollLeft = b.offsetLeft - $(id).offsetLeft - $(id).clientWidth / 2 + b.clientWidth / 2;
+      const e = $(id),
+        b = e.querySelector('[aria-pressed=true]');
+      if (!b || !e.clientWidth) continue;
+      e.scrollTo({
+        left: b.offsetLeft - e.offsetLeft - e.clientWidth / 2 + b.clientWidth / 2,
+        behavior: e.fresh || still ? 'auto' : 'smooth',
+      });
+      e.fresh = false;
     }
   };
   const follow = () => {
@@ -1088,9 +1373,7 @@
   $('parts').onclick = (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    const x = $('parts').scrollLeft;
     set((s) => (s[slot] = [b.dataset.id, s[slot][1], s[slot][2] || s[slot][1]]));
-    $('parts').scrollLeft = x;
   };
   $('tints').onclick = (e) => {
     const b = e.target.closest('button');
@@ -1150,11 +1433,9 @@
   $('sets').onclick = (e) => {
     const b = e.target.closest('button');
     if (!b) return;
-    const x = $('sets').scrollLeft;
     seed = DESIGNS.indexOf(b.dataset.d);
     fresh = true;
     set((s) => Object.assign(s, whole(b.dataset.d)));
-    $('sets').scrollLeft = x;
   };
   $('undo').onclick = () => {
     if (past.length) {
